@@ -532,5 +532,68 @@ class ReachFixTests(unittest.TestCase):
         self.assertEqual(sum(r[3] == PATH_CRUISE for r in fix), 0)
 
 
+class ReachDSafeTests(unittest.TestCase):
+    """``reachdsafe``: rule 2's reach at least s1 + d0 + tau max(v, v1) (2026-12-06)."""
+
+    BASE = "acc_pcacc_amin3.5_amax2_jlim2.5_jlimup5_emamin8_emjlim10_emics"   # the thesis PC-ACC's limits
+
+    def setUp(self):
+        self.cfg = PCACCConfig.from_policy_string(self.BASE)
+        self.dsafe = PCACCConfig.from_policy_string(self.BASE + "_reachdsafe")
+
+    def test_tokens(self):
+        self.assertTrue(self.dsafe.reach_d_safe)
+        for policy in ("acc_pcacc", "acc_pcacc_reachfix", "acc_pcacc_reachdsafed"):
+            self.assertFalse(PCACCConfig.from_policy_string(policy).reach_d_safe, policy)
+        for policy in ("acc_pcacc_paperdsafe_reachdsafe", "acc_pcacc_physcheck_reachdsafe"):
+            with self.assertRaises(ValueError):
+                PCACCConfig.from_policy_string(policy)
+
+    def test_no_vehicle_inside_the_standoff_is_dropped(self):
+        kept = lambda cfg, gap, v, a: len(relevant_vehicles([VehicleObs(1, gap, v, True)], v, a, cfg, TICK))
+        dropped_by_port = 0
+        for v in (0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0):
+            for a in (-3.5, -2.0, -1.0, 0.0, 1.0, 2.0):
+                gap = standoff(v, self.cfg) - 0.01
+                self.assertEqual(kept(self.dsafe, gap, v, a), 1, (v, a))
+                dropped_by_port += kept(self.cfg, gap, v, a) == 0
+        self.assertGreater(dropped_by_port, 0)        # the port drops some (low speed, braking)
+
+    def test_covers_every_gap_condition_seven_can_flag(self):
+        ctrl = PCACCController(self.dsafe)
+        for v in (0.5, 2.0, 3.0, 6.0, 12.0):
+            for a in (-3.5, -1.0, 0.0, 2.0):
+                for gap in np.arange(0.25, 40.0, 0.25):
+                    flagged = any(ctrl._next_state_unsafe(float(gap), v, a, 0.0, u0, TICK)
+                                  for u0 in (-self.dsafe.jerk_max, 0.0, self.dsafe.jerk_up_max))
+                    if flagged:
+                        veh = [VehicleObs(1, float(gap), 0.0, True)]
+                        self.assertEqual(len(relevant_vehicles(veh, v, a, self.dsafe, TICK)), 1, (v, a, gap))
+
+    def test_only_widens_and_equals_the_port_at_speed(self):
+        for v, a in ((2.0, -2.0), (3.0, 0.0), (8.0, -3.5), (15.0, 0.0), (20.0, -1.0)):
+            for gap in np.arange(0.25, 120.0, 0.25):
+                veh = [VehicleObs(1, float(gap), v, True)]
+                port, new = (len(relevant_vehicles(veh, v, a, cfg, TICK)) for cfg in (self.cfg, self.dsafe))
+                self.assertGreaterEqual(new, port)
+                if v >= 15.0:                         # the stopping distance exceeds the standoff term
+                    self.assertEqual(new, port)
+
+    def test_no_cruise_fail_safe_flicker_at_low_speed(self):
+        # A lead at 2 m/s slowing and speeding up by 1 m/s: the port and reachfix drop the lead inside d0 + tau v,
+        # which alternates cruise and the fail-safe; reachdsafe keeps it.
+        lead = lambda t: -0.5 if 2.0 <= t < 4.0 else (0.5 if 8.0 <= t < 10.0 else 0.0)
+        gap0 = standoff(2.0, self.cfg)
+        rows = {p: _closed_loop(self.BASE + p, 2.0, gap0, lead, 30.0) for p in ("", "_reachfix", "_reachdsafe")}
+        flips = lambda r: sum(r[i][3] != r[i - 1][3] for i in range(1, len(r)))
+        margin = lambda r: min(x[2] - standoff(x[1], self.cfg) for x in r)
+        for p in ("", "_reachfix"):
+            self.assertGreater(flips(rows[p]), 100, p)
+            self.assertLess(margin(rows[p]), -1.0, p)
+        self.assertLessEqual(flips(rows["_reachdsafe"]), 10)
+        self.assertLessEqual(sum(r[3] == PATH_CRUISE for r in rows["_reachdsafe"]), 2)
+        self.assertGreater(margin(rows["_reachdsafe"]), -0.1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -115,6 +115,22 @@ Unified limits (2026-11-11, maintainer; off by default, whole-token match):
 * ``emics`` (with ``emamin<x>`` / ``emjlim<x>`` or ``physcheck``): the ICS
   test (Def. II.2) and its full braking, also when the clearing time cannot be
   met, on the emergency limits instead of the comfort limits.
+
+A reach that covers the standoff (2026-12-06, student: "R≥ d_safe로 맞춰 PC-ACC
+재실행하고 결과 알려줘"; off by default, whole-token match; NGSIM replay root
+``replay_out/reachdsafe_20261206/``):
+
+* ``reachdsafe``: rule 2's reach is at least the one-step advance plus the
+  standoff at the higher of the current and the advanced speed,
+  ``s1 + d0 + tau max(v, v1)`` (``relevant_vehicles``).  The paper's reach
+  covers its own d_safe, the same stopping distance less the lead's (Def. II.1),
+  but not d0 + tau v, which is longer at low speed and while braking (with the
+  thesis limits: at a = 0 below 2.7 m/s, at -2 m/s^2 below 7.5 m/s).  There a
+  lead inside d0 + tau v was dropped, the cruise controller accelerated, the
+  lead came back into the reach and (7) engaged the fail-safe.  With the token
+  no vehicle inside d0 + tau v is dropped, nor any that (7) could flag within
+  one step with the lead at standstill.  Refused with ``paperdsafe`` and
+  ``physcheck``, whose (7) is on the braking distance the reach already covers.
 """
 import math
 import re
@@ -190,6 +206,7 @@ class PCACCConfig:
     paper_d_safe: bool = False    # ``paperdsafe``: Def. II.1 / Prop. IV.5 instead
     physical_check: bool = False  # ``physcheck``: (3), (7) and the fail-safe the paper's (module docstring)
     reach_nonneg_accel: bool = False  # ``reachfix``: rule 2's one-step advance from max(a, 0)
+    reach_d_safe: bool = False    # ``reachdsafe``: rule 2's reach at least s1 + d0 + tau max(v, v1)
     # 2026-11-11 (unified limits, module docstring): ``jlimup<x>`` the rising side's jerk bound (None = jerk_max);
     # ``emamin<x>`` / ``emjlim<x>`` the emergency limits (None = Table I's whenever the limits are split);
     # ``emics`` the ICS test and full braking on the emergency limits
@@ -222,7 +239,7 @@ class PCACCConfig:
         """``acc_pcacc`` plus optional ``amin<x>`` ``amax<x>`` ``jlim<x>`` ``apmin<x>``
         ``acutin<x>`` ``tc<x>`` tokens (magnitudes; the sign is the field's;
         ``amin10_amax3_jlim10`` is Table I), ``paperdsafe`` (the paper's d_safe),
-        ``physcheck`` and ``reachfix``, and the unified-limit tokens ``jlimup<x>``,
+        ``physcheck``, ``reachfix`` and ``reachdsafe``, and the unified-limit tokens ``jlimup<x>``,
         ``emamin<x>``, ``emjlim<x>`` and ``emics`` (module docstring)."""
         cfg = cls()
         for token, (name, sign) in _POLICY_TOKENS.items():
@@ -232,7 +249,11 @@ class PCACCConfig:
         cfg.paper_d_safe = re.search(r"(?:^|_)paperdsafe(?:_|$)", str(policy)) is not None
         cfg.physical_check = re.search(r"(?:^|_)physcheck(?:_|$)", str(policy)) is not None
         cfg.reach_nonneg_accel = re.search(r"(?:^|_)reachfix(?:_|$)", str(policy)) is not None
+        cfg.reach_d_safe = re.search(r"(?:^|_)reachdsafe(?:_|$)", str(policy)) is not None
         cfg.ics_emergency = re.search(r"(?:^|_)emics(?:_|$)", str(policy)) is not None
+        if cfg.reach_d_safe and (cfg.paper_d_safe or cfg.physical_check):
+            raise ValueError("reachdsafe covers the fork's standoff in (7); with paperdsafe or physcheck (7) is on the "
+                             "braking distance, which rule 2's reach already covers")
         if cfg.a_p_min > cfg.a_min:
             raise ValueError("Spec. III.5 needs a_p_min <= a_min (%.2f > %.2f)" % (cfg.a_p_min, cfg.a_min))
         if cfg.physical_check and cfg.paper_d_safe:
@@ -603,10 +624,13 @@ def relevant_vehicles(vehicles, v, a, cfg, dt_cmd):
     ``vehicles`` are the safety-keeping candidates sorted by gap.  ``reachfix``:
     the one-step advance starts from max(a, 0), so the reach does not shrink while
     the ego brakes; the stopping distance is ``cfg``'s either way (module docstring).  The
-    advance is at the rising side's jerk bound (``jlimup<x>``, else ``jerk_max``)."""
+    advance is at the rising side's jerk bound (``jlimup<x>``, else ``jerk_max``).
+    ``reachdsafe``: the reach is at least ``s1 + d0 + tau max(v, v1)`` (module docstring)."""
     a_adv = max(float(a), 0.0) if cfg.reach_nonneg_accel else float(a)
     s1, v1, a1 = _advance(float(v), a_adv, cfg.jerk_up_max, float(dt_cmd))
     reach = max(0.0, s1) + ego_brake_distance(max(0.0, v1), min(cfg.a_max, a1), cfg)
+    if cfg.reach_d_safe:
+        reach = max(reach, max(0.0, s1) + standoff(max(float(v), v1), cfg))
     out = []
     v_nearer_min = np.inf
     for veh in vehicles:
