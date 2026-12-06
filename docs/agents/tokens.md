@@ -1397,6 +1397,14 @@ They are separate ego policies, not `acc_nair_smpc` tokens; `run_all_scenarios.p
     (updated 2026-11-12: the replay's PC-ACC-as-published string is `acc_pcacc_paperdsafe_amin3.5_amax2_jlim2.5_jlimup5_emamin8_emjlim10_emics`, with `jlimup5` and `emics`; run_info.json of `fin_pcacc_paper_iso_side_20261112`, `ngsim_replay_defaults.md` 2026-11-12)
   - `emics` runs the ICS test and its full braking on the emergency limits (the port and `physcheck` keep the comfort limits there).
   - The split variants are NGSIM replay only (the agent refuses them, as `physcheck`); every existing string gives the same commands (`iso_limits_20261111/bitident_units.log`)
+- **`reachdsafe`** (2026-12-06, student: "R≥ d_safe로 맞춰 PC-ACC 재실행하고 결과 알려줘"; off by default; 9c6733a; `replay_out/reachdsafe_20261206/result.md`):
+  - Rule 2's reach is at least s1 + d0 + τ·max(v, v1), so no vehicle inside d0 + τv is dropped, and none that (7) could flag within one step. The port's reach covers the paper's distance, not d0 + τv, which is longer at low speed and while braking. There the lead was dropped, the cruise controller accelerated, and the fail-safe re-engaged. Refused with `paperdsafe` and `physcheck`.
+  - On the thesis set with the thesis PC-ACC (d0 + τv, `noadj_20261126/pcdsafe_*`):
+    - cruise → emergency transitions fall from 1,038 to 66 (cut-outs) and from 3,295 to 354 (cut-in / normal-driving runs);
+    - δ_max falls 1.3–1.8 %p (cut-ins) and j_max falls 0.4–0.8 m/s³, all beyond 2 SE; a_min is 0.14–0.69 m/s² harder;
+    - j_max stays 5.5–8.0 m/s³, now mostly at the switch from the nominal to the cruise controller.
+  - Without the token the current code reproduces `noadj_20261126/pcdsafe_*` bit-identically (1,746 runs).
+  - Not in the thesis (the student asked for the results only, 2026-12-06).
 
 ### ISA-MPC, cruise only (`acc_isampc`)
 
